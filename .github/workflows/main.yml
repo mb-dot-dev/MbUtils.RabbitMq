@@ -1,0 +1,58 @@
+name: Main
+run-name: Build & test
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sonarqube:
+    name: Build, test & SonarQube
+    # Runs on the runner, not in a job container: the integration tests
+    # start RabbitMQ with Testcontainers, which needs the host's Docker.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # Shallow clones should be disabled for a better relevancy of analysis
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Install SonarScanner
+        run: dotnet tool install --global dotnet-sonarscanner --version 12.0.0
+
+      - name: Begin analysis
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: >
+          dotnet sonarscanner begin
+          /k:"mb-dot-dev_MbUtils.RabbitMq"
+          /o:"mb-dot-dev"
+          /d:sonar.token="$SONAR_TOKEN"
+          /d:sonar.cs.vscoveragexml.reportsPaths="**/TestResults/**/coverage.xml"
+          /d:sonar.coverage.exclusions="test/**,samples/**,apphost.cs"
+          /d:sonar.qualitygate.wait=true
+
+      - name: Build
+        run: dotnet build -c Release
+
+      - name: Test
+        run: >
+          dotnet test -c Release --no-build
+          --coverage --coverage-output-format xml --coverage-output coverage.xml
+
+      - name: End analysis
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
+
+      - name: Pack
+        run: dotnet pack --no-build -c Release -o ./packages
