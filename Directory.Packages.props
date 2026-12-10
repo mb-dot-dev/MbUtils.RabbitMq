@@ -7,6 +7,11 @@
     <PackageVersion Include="Aspire.RabbitMQ.Client" Version="17.0.1" />
 
     <!-- Samples (incl. apphost.cs) -->
+    <!-- Tests -->
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
+    <PackageVersion Include="Testcontainers.RabbitMq" Version="4.17.0" />
+    <PackageVersion Include="xunit.v3.mtp-v2" Version="4.0.4" />
+
     <PackageVersion Include="Aspire.Hosting.AppHost" Version="17.0.1" />
     <PackageVersion Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
     <PackageVersion Include="Aspire.Hosting.RabbitMQ" Version="17.0.1" />

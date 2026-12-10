@@ -74,6 +74,14 @@ return result switch
 - The RabbitMQ `IConnection` is now registered as a keyed service under the connection name, not as an unkeyed singleton.
 - The unused `MbUtils.RabbitMq.Producer.Configuration.RabbitMqConfiguration` class was removed.
 
+## Tests
+
+`test/MbUtils.RabbitMq.IntegrationTests` runs the producer and consumer against a real RabbitMQ broker that Testcontainers starts. You need Docker running.
+
+```sh
+dotnet test
+```
+
 ## Samples
 
 Run the file-based Aspire AppHost from the repo root with `aspire run` (or `dotnet run apphost.cs`). It starts RabbitMQ, a consumer and a producer. See `samples/SampleWebProducer/SampleWebProducer.http`; the `poison` and `later` messages on `web2` show the reject and requeue paths.
