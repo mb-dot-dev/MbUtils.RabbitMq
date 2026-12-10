@@ -14,20 +14,21 @@ concurrency:
 jobs:
   sonarqube:
     name: Build, test & SonarQube
-    # Runs on the runner, not in a job container: the integration tests
-    # start RabbitMQ with Testcontainers, which needs the host's Docker.
     runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/mb-dot-dev/gha-sdk-images:2.4.0
+      # The integration tests start RabbitMQ with Testcontainers, which needs
+      # the runner's Docker daemon. Containers it starts run beside this one,
+      # so their mapped ports are reached through the host.
+      volumes:
+        - /var/run/docker.sock:/var/run/docker.sock
+      options: --add-host=host.docker.internal:host-gateway
+    env:
+      TESTCONTAINERS_HOST_OVERRIDE: host.docker.internal
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0  # Shallow clones should be disabled for a better relevancy of analysis
-
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-
-      - name: Install SonarScanner
-        run: dotnet tool install --global dotnet-sonarscanner --version 12.0.0
 
       - name: Begin analysis
         env:
