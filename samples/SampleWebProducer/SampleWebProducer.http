@@ -9,3 +9,13 @@ GET {{SampleWebProducer_HostAddress}}/produce/web2/world
 Accept: application/json
 
 ###
+
+### Rejected by TestConsumer2 (logged as a warning, not redelivered)
+GET {{SampleWebProducer_HostAddress}}/produce/web2/poison
+Accept: application/json
+
+### Requeued once by TestConsumer2, then acknowledged
+GET {{SampleWebProducer_HostAddress}}/produce/web2/later
+Accept: application/json
+
+###
