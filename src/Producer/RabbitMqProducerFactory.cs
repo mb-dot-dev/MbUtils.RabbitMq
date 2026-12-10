@@ -1,42 +1,44 @@
-﻿using MbUtils.RabbitMq.Producer.Configuration;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
+using System.Collections.Concurrent;
 using RabbitMQ.Client;
 
 namespace MbUtils.RabbitMq.Producer;
 
-internal class RabbitMqProducerFactory(
-   IConnection connection) : IMessageProducerFactory
+internal sealed class RabbitMqProducerFactory(IConnection connection) : IMessageProducerFactory, IAsyncDisposable
 {
-   private readonly Dictionary<string, RabbitMqProducer> _producers = new();
+   // Lazy<Task> so concurrent first calls for the same queue open exactly one channel.
+   private readonly ConcurrentDictionary<string, Lazy<Task<RabbitMqProducer>>> _producers = new();
 
-   public IMessageProducer Create(string queueName)
-   {  
-      if (_producers.TryGetValue(queueName, out var producer))
+   public async ValueTask<IMessageProducer> CreateAsync(string queueName, CancellationToken cancellationToken = default)
+   {
+      ArgumentException.ThrowIfNullOrWhiteSpace(queueName);
+
+      var entry = _producers.GetOrAdd(
+         queueName,
+         static (name, conn) => new Lazy<Task<RabbitMqProducer>>(() => RabbitMqProducer.CreateAsync(conn, name)),
+         connection);
+
+      try
       {
-         return producer;
+         return await entry.Value.WaitAsync(cancellationToken);
       }
-      
-      var channel = connection.CreateModel();
-      channel.QueueDeclare(queue: queueName,
-         durable: true,
-         exclusive: false,
-         autoDelete: false,
-         arguments: null);
-
-      var basicProperties = channel.CreateBasicProperties();
-      basicProperties.Persistent = true;
-
-      var newProducer = new RabbitMqProducer(channel, basicProperties, queueName);
-      _producers.Add(queueName, newProducer);
-      return newProducer;
+      catch when (entry.Value.IsFaulted)
+      {
+         // Don't cache failures (e.g. broker briefly unavailable); the next call retries.
+         _producers.TryRemove(KeyValuePair.Create(queueName, entry));
+         throw;
+      }
    }
 
-   public void Dispose()
+   public async ValueTask DisposeAsync()
    {
-      foreach (var (_, producer) in _producers)
+      foreach (var entry in _producers.Values)
       {
-         producer.Dispose();
+         if (entry is { IsValueCreated: true, Value.IsCompletedSuccessfully: true })
+         {
+            await entry.Value.Result.DisposeAsync();
+         }
       }
+
+      _producers.Clear();
    }
 }

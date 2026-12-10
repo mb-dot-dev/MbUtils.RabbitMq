@@ -1,4 +1,4 @@
-﻿using MbUtils.RabbitMq.Consumer.Configuration;
+using MbUtils.RabbitMq.Consumer.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -9,74 +9,88 @@ using RabbitMQ.Client.Exceptions;
 
 namespace MbUtils.RabbitMq.Consumer;
 
-internal class ConsumerHostedService<TConsumer>(
-   IOptions<RabbitMqConfiguration<TConsumer>> configurationOptions,
-   ILogger<ConsumerHostedService<TConsumer>> logger,
-   IServiceProvider serviceProvider,
-   IConnection connection)
+internal sealed class ConsumerHostedService<TConsumer>(
+   IOptions<RabbitMqConfiguration<TConsumer>> options,
+   IConnection connection,
+   IServiceScopeFactory scopeFactory,
+   ILogger<ConsumerHostedService<TConsumer>> logger)
    : BackgroundService
-   where TConsumer : IMessageConsumer
+   where TConsumer : class, IMessageConsumer
 {
-   private IModel? _channel;
-
-   public override async Task StartAsync(CancellationToken cancellationToken)
-   {
-      _channel = connection.CreateModel();
-
-      logger.LogInformation("Declaring queue [{QueueName}]", configurationOptions.Value.QueueName);
-      _channel.QueueDeclare(queue: configurationOptions.Value.QueueName,
-         durable: true,
-         exclusive: false,
-         autoDelete: false,
-         arguments: null);
-      _channel.BasicQos(prefetchSize: 0, prefetchCount: 1, global: false);
-      logger.LogInformation("Queue [{QueueName}] is waiting for messages", configurationOptions.Value.QueueName);
-      
-      await base.StartAsync(cancellationToken);
-   }
+   private readonly RabbitMqConfiguration<TConsumer> _configuration = options.Value;
 
    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
    {
-      stoppingToken.ThrowIfCancellationRequested();
+      var queueName = _configuration.QueueName;
 
-      var consumer = new AsyncEventingBasicConsumer(_channel);
+      // The connection is shared (owned by DI); this service only owns its channel.
+      await using var channel = await connection.CreateChannelAsync(cancellationToken: stoppingToken);
+      await channel.QueueDeclareAsync(queueName, durable: true, exclusive: false, autoDelete: false, cancellationToken: stoppingToken);
+      await channel.BasicQosAsync(prefetchSize: 0, prefetchCount: _configuration.PrefetchCount, global: false, stoppingToken);
 
-      consumer.Received += async (bc, ea) =>
+      var consumer = new AsyncEventingBasicConsumer(channel);
+      consumer.ReceivedAsync += (_, delivery) => HandleDeliveryAsync(channel, delivery, stoppingToken);
+
+      var consumerTag = await channel.BasicConsumeAsync(queueName, autoAck: false, consumer, stoppingToken);
+      Log.Consuming(logger, queueName, typeof(TConsumer).Name);
+
+      await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+      // Stop new deliveries; anything unacknowledged is redelivered once the channel closes.
+      if (channel.IsOpen)
       {
-         try
-         {
-            await ConsumeAsync(ea.Body.ToArray());
-
-            _channel?.BasicAck(ea.DeliveryTag, false);
-         }
-         catch (AlreadyClosedException)
-         {
-            logger.LogInformation("RabbitMQ is closed!");
-         }
-         catch (Exception e)
-         {
-            logger.LogError(default, e, "Exception message: {ExceptionMessage}", e.Message);
-         }
-      };
-      
-      _channel.BasicConsume(queue: configurationOptions.Value.QueueName, autoAck: false, consumer: consumer);
-
-      await Task.CompletedTask;
+         await channel.BasicCancelAsync(consumerTag, noWait: false, CancellationToken.None);
+      }
+      Log.Stopped(logger, queueName);
    }
 
-   public override async Task StopAsync(CancellationToken cancellationToken)
+   private async Task HandleDeliveryAsync(IChannel channel, BasicDeliverEventArgs delivery, CancellationToken stoppingToken)
    {
-      await base.StopAsync(cancellationToken);
+      var result = await ConsumeAsync(delivery, stoppingToken);
 
-      logger.LogInformation("Closing RabbitMQ connection.");
-      connection.Close();
-      logger.LogInformation("RabbitMQ connection is closed.");
+      try
+      {
+         // Settle even when stopping: an ack that was earned should not be lost to cancellation.
+         await (result switch
+         {
+            ConsumeResult.Ack => channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, CancellationToken.None),
+            ConsumeResult.Requeue => channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: true, CancellationToken.None),
+            ConsumeResult.Reject reject => RejectAsync(channel, delivery.DeliveryTag, reject.Reason),
+         });
+      }
+      catch (AlreadyClosedException e)
+      {
+         Log.SettleFailed(logger, e, _configuration.QueueName, delivery.DeliveryTag);
+      }
    }
 
-   private async Task ConsumeAsync(byte[] message)
+   private async Task<ConsumeResult> ConsumeAsync(BasicDeliverEventArgs delivery, CancellationToken stoppingToken)
    {
-      using var scope = serviceProvider.CreateScope();
-      var messageConsumer = scope.ServiceProvider.GetRequiredService<TConsumer>();
-      await messageConsumer.OnMessageAsync(message);
+      try
+      {
+         await using var scope = scopeFactory.CreateAsyncScope();
+         var consumer = scope.ServiceProvider.GetRequiredService<TConsumer>();
+         return await consumer.OnMessageAsync(delivery.Body, stoppingToken);
+      }
+      catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+      {
+         return new ConsumeResult.Requeue();
+      }
+      catch (Exception e)
+      {
+         // Rejecting (not requeueing) avoids an endless redelivery loop on a poison message.
+         Log.ConsumerFailed(logger, e, _configuration.QueueName, delivery.DeliveryTag);
+         return new ConsumeResult.Reject();
+      }
+   }
+
+   private ValueTask RejectAsync(IChannel channel, ulong deliveryTag, string? reason)
+   {
+      if (reason is not null)
+      {
+         Log.Rejected(logger, _configuration.QueueName, deliveryTag, reason);
+      }
+
+      return channel.BasicRejectAsync(deliveryTag, requeue: false, CancellationToken.None);
    }
 }
