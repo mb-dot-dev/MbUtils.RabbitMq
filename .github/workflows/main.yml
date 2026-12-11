@@ -17,11 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/mb-dot-dev/gha-sdk-images:2.4.0
-      # The integration tests start RabbitMQ with Testcontainers, which needs
-      # the runner's Docker daemon. Containers it starts run beside this one,
-      # so their mapped ports are reached through the host.
-      volumes:
-        - /var/run/docker.sock:/var/run/docker.sock
+      # The integration tests start RabbitMQ with Testcontainers through the
+      # runner's Docker socket, which GitHub mounts into job containers.
+      # Containers it starts run beside this one, so their mapped ports are
+      # reached through the host.
       options: --add-host=host.docker.internal:host-gateway
     env:
       TESTCONTAINERS_HOST_OVERRIDE: host.docker.internal
