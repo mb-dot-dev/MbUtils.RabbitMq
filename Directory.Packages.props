@@ -9,6 +9,7 @@
     <!-- Samples (incl. apphost.cs) -->
     <!-- Tests -->
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0" />
     <PackageVersion Include="Testcontainers.RabbitMq" Version="4.17.0" />
     <PackageVersion Include="xunit.v3.mtp-v2" Version="4.0.4" />
 
